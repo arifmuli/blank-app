@@ -113,7 +113,6 @@ try:
             </div>
         """, unsafe_allow_html=True)
 
-        # SEKARANG DIUBAH: Menggunakan height=1000 sama seperti tabel part
         st.dataframe(pivot_load, use_container_width=True, hide_index=True, height=1000)
 
     # --- TAB 2 & 3: PART TABLES ---
@@ -142,14 +141,17 @@ try:
 
             df_display.insert(0, 'No', range(1, len(df_display) + 1))
             numeric_sums = df_display.select_dtypes(include=['number']).sum().to_frame().T
-            numeric_sums['No'] = ""
+            
+            # --- PERBAIKAN PYARROW DI SINI ---
+            # Menggunakan None alih-alih "" agar tipe data kolom 'No' tetap konsisten angka (float/int) bagi PyArrow
+            numeric_sums['No'] = None 
             numeric_sums['NAMA PART'] = "GRAND TOTAL"
             
             df_final = pd.concat([df_display, numeric_sums], ignore_index=True)
             
-            styled_df = df_final.style.applymap(style_part_table, subset=stokis_cols + ['Total'])
+            # Menggunakan .map() versi pandas baru pengganti .applymap()
+            styled_df = df_final.style.map(style_part_table, subset=stokis_cols + ['Total'])
             
-            # Tetap menggunakan height=1000
             st.dataframe(styled_df, use_container_width=True, hide_index=True, height=1000)
 
 except Exception as e:
