@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import urllib.parse
+import pydeck as pdk
 
 # =====================================================
 # 1. UI CONFIG & FIXED CSS
@@ -31,11 +32,12 @@ st.markdown(f"""
     .bni-logo-img {{ height: 28px; margin-right: 15px; }}
     .region-text {{ color: #1E293B; font-size: 15px; font-weight: 700; }}
     
-    /* CSS untuk membungkus scroll horizontal agar mulus */
-    .table-container {{
-        width: 100%;
-        overflow-x: auto;
-    }}
+    .table-container {{ width: 100%; overflow-x: auto; }}
+    
+    /* CSS Target khusus untuk memaksa tinggi elemen tabel ringkasan utama agar loss */
+    .loss-height-table [data-testid="stDataFrame"] {{ height: auto !important; max-height: none !important; }}
+    .loss-height-table [data-testid="stDataFrame"] > div {{ height: auto !important; max-height: none !important; }}
+    .loss-height-table div[data-testid="stTableDataContainer"] {{ max-height: none !important; height: auto !important; }}
     </style>
 """, unsafe_allow_html=True)
 
@@ -55,17 +57,120 @@ def load_all_data():
     df_part.columns = df_part.columns.str.strip()
     df_part['MESIN'] = df_part['MESIN'].ffill() 
     
+    # Konversi koordinat ke numerik untuk pemetaan PyDeck
+    df_stock['Latitude'] = pd.to_numeric(df_stock['Latitude'], errors='coerce')
+    df_stock['Longitude'] = pd.to_numeric(df_stock['Longitude'], errors='coerce')
+    df_stock['ATM Latitude'] = pd.to_numeric(df_stock['ATM Latitude'], errors='coerce')
+    df_stock['ATM Longitude'] = pd.to_numeric(df_stock['ATM Longitude'], errors='coerce')
+    
     return df_stock, df_part
 
 def style_part_table(val):
-    """Fungsi untuk mewarnai sel berdasarkan nilai angka"""
     if isinstance(val, (int, float)):
-        if val > 0:
-            return 'background-color: #dcfce7; color: #15803d; font-weight: bold; font-size: 13px;'
-        elif val == 0:
-            return 'background-color: #ffedd5; color: #9a3412; font-weight: normal; font-size: 13px;'
+        if val > 0: return 'background-color: #dcfce7; color: #15803d; font-weight: bold; font-size: 13px;'
+        elif val == 0: return 'background-color: #ffedd5; color: #9a3412; font-weight: normal; font-size: 13px;'
     return 'font-size: 13px;'
 
+def create_modern_map(tech_data):
+    if tech_data.empty: return None
+    atm_coords = tech_data.dropna(subset=['ATM Latitude', 'ATM Longitude']).copy()
+    if atm_coords.empty: return None
+
+    atm_coords = atm_coords.rename(columns={'ATM Latitude': 'lat', 'ATM Longitude': 'lon'})
+    stokis_coords = tech_data.dropna(subset=['Latitude', 'Longitude'])
+    has_stokis_coords = not stokis_coords.empty
+    
+    if has_stokis_coords:
+        stokis_data = pd.DataFrame([{
+            'lat': stokis_coords.iloc[0]['Latitude'], 
+            'lon': stokis_coords.iloc[0]['Longitude']
+        }])
+
+    center_lat = atm_coords['lat'].mean()
+    center_lon = atm_coords['lon'].mean()
+
+    layers = [
+        pdk.Layer(
+            "ScatterplotLayer",
+            atm_coords,
+            pickable=True,
+            opacity=0.8,
+            stroked=True,
+            filled=True,
+            radius_scale=6,
+            radius_min_pixels=9,
+            radius_max_pixels=30,
+            line_width_min_pixels=1,
+            get_position="[lon, lat]",
+            get_fill_color=[239, 68, 68], # Red-Orange Bold untuk ATM
+            get_line_color=[255, 255, 255],
+        )
+    ]
+
+    if has_stokis_coords:
+        layers.append(
+            pdk.Layer(
+                "ScatterplotLayer",
+                stokis_data,
+                pickable=True,
+                opacity=1,
+                radius_min_pixels=14,
+                line_width_min_pixels=2,
+                get_position="[lon, lat]",
+                get_fill_color=[6, 182, 212], # Cyan Bold untuk Center Stokis
+                get_line_color=[255, 255, 255],
+            )
+        )
+
+    view_state = pdk.ViewState(latitude=center_lat, longitude=center_lon, zoom=11, pitch=0)
+    
+    return pdk.Deck(
+        layers=layers,
+        initial_view_state=view_state,
+        map_style="road", 
+        tooltip={"text": "ID MESIN: {ID MESIN}\nLokasi: {ID LOKASI}"},
+    )
+
+# =====================================================
+# 3. DYNAMIC POP-UP MODAL FUNCTION
+# =====================================================
+@st.dialog("ATM Master & Location Analysis", width="large")
+def show_technician_popup(technician_name, stokis_name, tech_data_filtered):
+    """Fungsi Pop-up Modal Melayang Tengah Layar"""
+    
+    total_unit = len(tech_data_filtered)
+    st.markdown(f"**Teknisi:** `{technician_name}` | **Stokis:** `{stokis_name}` | **Total Kelolaan:** `{total_unit} ATM`")
+    
+    # --- 1. SEKTOR ATAS: MAP PREVIEW FIX ---
+    st.markdown("🌐 **Location Preview (Cyan: Lokasi Stokis | Red: Lokasi Titik ATM)**")
+    map_obj = create_modern_map(tech_data_filtered)
+    if map_obj:
+        st.pydeck_chart(map_obj, height=380)
+    else:
+        st.info("Koordinat maps kosong atau tidak valid.")
+        
+    st.markdown("<br>", unsafe_allow_html=True)
+    
+    # --- 2. SEKTOR BAWAH: TABEL DETAIL ---
+    st.markdown("📋 **Master Details Kelolaan:**")
+    
+    request_columns = [
+        'ID MESIN', 'ID LOKASI', 'MERK MESIN', 'TYPE MESIN', 
+        'REGION KANWIL', 'TEKNISI', 'SPV TIER UG', 'SERVICE POINT', 
+        'STOKIS', 'REPAIR CENTER', 'WILAYAH MAPPING', 
+        'Latitude', 'Longitude', 'ATM Latitude', 'ATM Longitude'
+    ]
+    
+    valid_columns = [col for col in request_columns if col in tech_data_filtered.columns]
+    df_modal_table = tech_data_filtered[valid_columns]
+    
+    st.markdown('<div class="table-container">', unsafe_allow_html=True)
+    st.dataframe(df_modal_table, use_container_width=True, hide_index=True, height=280)
+    st.markdown('</div>', unsafe_allow_html=True)
+
+# =====================================================
+# 4. MAIN APPLICATION
+# =====================================================
 try:
     df_stock, df_part = load_all_data()
     
@@ -76,7 +181,6 @@ try:
     
     df_stock_filtered = df_stock[df_stock['REGION KANWIL'] == selected_region].copy()
     
-    # --- PEMBERSIHAN DATA TEKNISI AGAR KPI SINKRON ---
     if 'TEKNISI' in df_stock_filtered.columns:
         df_stock_filtered['TEKNISI'] = df_stock_filtered['TEKNISI'].astype(str).str.strip()
         df_stock_filtered['TEKNISI'] = df_stock_filtered['TEKNISI'].replace(['nan', 'None', '-', ''], None)
@@ -92,15 +196,13 @@ try:
         pivot_load = df_stock_valid_tek.groupby(['STOKIS', 'TEKNISI', 'MERK MESIN']).size().unstack(fill_value=0).reset_index()
         available_cols = [c for c in ['HYOSUNG', 'NCR'] if c in pivot_load.columns]
         
-        if available_cols:
-            pivot_load['Total'] = pivot_load[available_cols].sum(axis=1)
-        else:
-            pivot_load['Total'] = 0
+        if available_cols: pivot_load['Total'] = pivot_load[available_cols].sum(axis=1)
+        else: pivot_load['Total'] = 0
             
         pivot_load['Status KPI'] = pivot_load['Total'].apply(lambda x: "✅ Ideal" if x <= 20 else "⚠️ Overload")
         pivot_load.insert(0, 'No', range(1, len(pivot_load) + 1))
 
-        # HITUNG KPI TEKNISI
+        # KPI Cards
         total_atm = len(df_stock_filtered)
         total_tek = pivot_load['TEKNISI'].nunique() 
         ratio = total_atm / total_tek if total_tek > 0 else 0
@@ -119,28 +221,45 @@ try:
             </div>
         """, unsafe_allow_html=True)
 
-        # Mengukur tinggi dinamis untuk tabel teknisi agar loss tampil semua barisnya
-        calc_height_tek = (len(pivot_load) + 1) * 35 + 40
-        st.dataframe(pivot_load, use_container_width=True, hide_index=True, height=calc_height_tek)
+        # --- PERBAIKAN DI SINI: Menghitung tinggi dinamis agar tabel teknisi loss tanpa scroll ---
+        calc_height_tek = (len(pivot_load) + 1) * 35 + 45
 
-    # --- TAB 2: PART TABLES (LAYOUT KIRI & KANAN FIXED) ---
+        st.markdown('<div class="loss-height-table">', unsafe_allow_html=True)
+        event_select = st.dataframe(
+            pivot_load, 
+            use_container_width=True, 
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            height=calc_height_tek  # Kunci tinggi tabel secara dinamis
+        )
+        st.markdown('</div>', unsafe_allow_html=True)
+
+        selected_rows = event_select.get("selection", {}).get("rows", [])
+        if selected_rows:
+            row_index = selected_rows[0]
+            clicked_technician = pivot_load.iloc[row_index]['TEKNISI']
+            clicked_stokis = pivot_load.iloc[row_index]['STOKIS']
+            
+            tech_data_full_filtered = df_stock[
+                (df_stock['TEKNISI'] == clicked_technician) & 
+                (df_stock['STOKIS'] == clicked_stokis)
+            ].copy()
+            
+            show_technician_popup(clicked_technician, clicked_stokis, tech_data_full_filtered)
+
+    # --- TAB 2: PART Monitoring ---
     with tab_part_monitoring:
         col_hyo, col_ncr = st.columns(2, gap="large")
-        
         for col_obj, machine in zip([col_hyo, col_ncr], ['HYOSUNG', 'NCR']):
             with col_obj:
-                # 1. Processing Data
                 part_cols = ['NAMA PART'] + [c for c in df_part.columns if c.upper() in [s.upper() for s in active_stokis]]
                 df_display = df_part[df_part['MESIN'].isin(['GENERAL', machine])][part_cols].copy()
-                
                 stokis_cols = [c for c in df_display.columns if c != 'NAMA PART']
                 df_display[stokis_cols] = df_display[stokis_cols].apply(pd.to_numeric, errors='coerce').fillna(0).astype(int)
                 df_display['Total'] = df_display[stokis_cols].sum(axis=1)
-                
                 total_stock = df_display['Total'].sum()
                 pop_atm = len(df_stock_filtered[df_stock_filtered['MERK MESIN'] == machine])
-                
-                # 2. Render KPI Cards dan Header Box
                 st.markdown(f"""
                     <div class="kpi-wrapper">
                         <div class="kpi-box" style="border-top-color: #0284c7"><div class="kpi-label">Populasi ATM {machine}</div><div class="kpi-value">{pop_atm}</div></div>
@@ -151,22 +270,14 @@ try:
                         <span class="region-text">Rekap Part {machine.capitalize()} {selected_region}</span>
                     </div>
                 """, unsafe_allow_html=True)
-
-                # 3. Struktur Baris Grand Total
                 df_display.insert(0, 'No', range(1, len(df_display) + 1))
                 numeric_sums = df_display.select_dtypes(include=['number']).sum().to_frame().T
-                
                 numeric_sums['No'] = None 
                 numeric_sums['NAMA PART'] = "GRAND TOTAL"
-                
                 df_final = pd.concat([df_display, numeric_sums], ignore_index=True)
                 styled_df = df_final.style.map(style_part_table, subset=stokis_cols + ['Total'])
                 
-                # 4. Hitung Tinggi Dinamis Secara Matematika: (Jumlah Baris * 35 pixel) + 40 pixel (Header tabel)
-                # Cara ini menjamin tabel melebar otomatis pas sampai GRAND TOTAL tanpa terpotong
                 calc_height_part = (len(df_final) + 1) * 35 + 40
-                
-                # 5. Render Tabel dalam kontainer horizontal scroll
                 st.markdown('<div class="table-container">', unsafe_allow_html=True)
                 st.dataframe(styled_df, use_container_width=True, hide_index=True, height=calc_height_part)
                 st.markdown('</div>', unsafe_allow_html=True)
